@@ -149,6 +149,141 @@ class SaleTest extends TestCase
         $this->assertSame(9, $product->fresh()->stock);
     }
 
+    // ── Vendedor seleccionado (user_id) ────────────────────
+
+    public function test_sale_records_selected_seller(): void
+    {
+        $branch = Branch::factory()->create();
+        $operator = $this->actingAsRole('recepcionista', $branch);
+
+        $seller = User::factory()->create();
+        $seller->assignRole('recepcionista');
+        $seller->branches()->attach($branch->id, ['is_default' => true]);
+
+        $product = Product::factory()->create(['branch_id' => $branch->id, 'precio' => 40, 'stock' => 10]);
+
+        $payload = $this->payload($branch, [['product_id' => $product->id, 'cantidad' => 1]]);
+        $payload['user_id'] = $seller->id;
+
+        $response = $this->postJson('/api/v1/sales', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.vendido_por', $seller->id)
+            ->assertJsonPath('data.vendidoPor.id', $seller->id);
+
+        $this->assertDatabaseHas('sales', [
+            'id' => $response->json('data.id'),
+            'vendido_por' => $seller->id,
+        ]);
+
+        // The charge keeps recording the authenticated operator.
+        $this->assertDatabaseHas('payments', [
+            'sale_id' => $response->json('data.id'),
+            'recibido_por' => $operator->id,
+        ]);
+    }
+
+    public function test_sale_defaults_to_authenticated_user_without_user_id(): void
+    {
+        $branch = Branch::factory()->create();
+        $operator = $this->actingAsRole('recepcionista', $branch);
+
+        $product = Product::factory()->create(['branch_id' => $branch->id, 'stock' => 10]);
+
+        $this->postJson('/api/v1/sales', $this->payload($branch, [
+            ['product_id' => $product->id, 'cantidad' => 1],
+        ]))
+            ->assertCreated()
+            ->assertJsonPath('data.vendido_por', $operator->id);
+    }
+
+    public function test_rejects_seller_without_branch_access(): void
+    {
+        $branch = Branch::factory()->create();
+        $this->actingAsRole('recepcionista', $branch);
+
+        $outsider = User::factory()->create();
+        $outsider->assignRole('recepcionista'); // sin sucursales asignadas
+
+        $product = Product::factory()->create(['branch_id' => $branch->id, 'stock' => 10]);
+
+        $payload = $this->payload($branch, [['product_id' => $product->id, 'cantidad' => 1]]);
+        $payload['user_id'] = $outsider->id;
+
+        $this->postJson('/api/v1/sales', $payload)
+            ->assertForbidden()
+            ->assertJsonPath('res', false);
+
+        $this->assertSame(0, Sale::count());
+        $this->assertSame(10, $product->fresh()->stock);
+    }
+
+    public function test_rejects_nonexistent_user_id(): void
+    {
+        $branch = Branch::factory()->create();
+        $this->actingAsRole('recepcionista', $branch);
+
+        $product = Product::factory()->create(['branch_id' => $branch->id, 'stock' => 10]);
+
+        $payload = $this->payload($branch, [['product_id' => $product->id, 'cantidad' => 1]]);
+        $payload['user_id'] = 999999;
+
+        $this->postJson('/api/v1/sales', $payload)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['user_id']);
+
+        $this->assertSame(0, Sale::count());
+    }
+
+    public function test_replay_with_same_user_id_returns_original(): void
+    {
+        $branch = Branch::factory()->create();
+        $this->actingAsRole('recepcionista', $branch);
+
+        $seller = User::factory()->create();
+        $seller->assignRole('recepcionista');
+        $seller->branches()->attach($branch->id, ['is_default' => true]);
+
+        $product = Product::factory()->create(['branch_id' => $branch->id, 'precio' => 30, 'stock' => 10]);
+        $items = [['product_id' => $product->id, 'cantidad' => 2]];
+
+        $first = $this->payload($branch, $items, 'sale-seller-01');
+        $first['user_id'] = $seller->id;
+        $this->postJson('/api/v1/sales', $first)->assertCreated();
+
+        $second = $this->payload($branch, $items, 'sale-seller-01');
+        $second['user_id'] = $seller->id;
+        $this->postJson('/api/v1/sales', $second)
+            ->assertOk()
+            ->assertJsonPath('data.vendido_por', $seller->id);
+
+        $this->assertSame(1, Sale::count());
+        $this->assertSame(8, $product->fresh()->stock);
+    }
+
+    public function test_replay_with_different_user_id_conflicts(): void
+    {
+        $branch = Branch::factory()->create();
+        $this->actingAsRole('recepcionista', $branch);
+
+        $seller = User::factory()->create();
+        $seller->assignRole('recepcionista');
+        $seller->branches()->attach($branch->id, ['is_default' => true]);
+
+        $product = Product::factory()->create(['branch_id' => $branch->id, 'stock' => 10]);
+        $items = [['product_id' => $product->id, 'cantidad' => 1]];
+
+        $first = $this->payload($branch, $items, 'sale-seller-02');
+        $first['user_id'] = $seller->id;
+        $this->postJson('/api/v1/sales', $first)->assertCreated();
+
+        // Same key but a different recorded seller → different operation.
+        $this->postJson('/api/v1/sales', $this->payload($branch, $items, 'sale-seller-02'))
+            ->assertStatus(409)
+            ->assertJsonPath('res', false);
+
+        $this->assertSame(1, Sale::count());
+    }
+
     // ── Stock y disponibilidad ─────────────────────────────
 
     public function test_rejects_insufficient_stock_without_partial_records(): void

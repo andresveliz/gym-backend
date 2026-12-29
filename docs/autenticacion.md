@@ -50,8 +50,18 @@ Matriz rol→permisos en `docs/database.md` y en `database/seeders/RolePermissio
 
 ## Protección de privilegios
 
-- Solo `super-admin` puede asignar el rol `super-admin` (FormRequest + Service).
-- Los permisos se asignan a roles vía seeder; los endpoints de roles exigen `roles.create`.
+- Solo `super-admin` puede asignar o quitar el rol `super-admin` (FormRequest + Service), así como modificar el propio rol `super-admin` o los roles de un usuario que lo tiene.
+- Los permisos se asignan a roles vía seeder o con `PUT /roles/{id}` (sync completo, exige `roles.create`); los endpoints de roles (`POST`/`PUT`) exigen `roles.create`.
+- Los roles de un usuario existente se reemplazan con `PUT /users/{id}/roles` (sync completo, exige `users.create`).
+- Editar un usuario (`PUT /users/{id}`), cambiar su estado (`PATCH /users/{id}/status`) y resetear su password (`POST /users/{id}/password/reset`) reutilizan el permiso `users.create`; solo `super-admin` puede operar sobre usuarios `super-admin`.
+
+## Cambio forzado de contraseña
+
+- `POST /users/{id}/password/reset` (admin) deja el password en **`12345678`**, marca `users.must_change_password = true` y **revoca todos los tokens** del usuario (fuerza re-login).
+- El login devuelve `data.user.must_change_password`; `GET /auth/me` también lo incluye para que el frontend redirija al cambio.
+- El middleware `must.change.password` bloquea **todas** las rutas autenticadas con 403 (`"Debe cambiar su contraseña antes de continuar."`) mientras la flag esté activa, **excepto** `POST /auth/change-password`, `POST /auth/logout` y `GET /auth/me`.
+- `POST /auth/change-password` exige `{current_password, new_password}` (min 8, distinta de la actual), verifica la actual con `Hash::check` (422 si no coincide) y limpia la flag.
+- La columna `users.must_change_password` (boolean, default false) se crea con la migración `2026_12_20_000001_add_must_change_password_to_users_table` → `php artisan migrate --force` en producción.
 - Los permisos **directos** (`model_has_permissions`) y los **heredados de roles** (`model_has_roles`) pasan por la misma autorización; las restricciones de sucursal se aplican además de cualquier permiso y no pueden saltarse manipulando `branch_id`.
 
 ## Comandos

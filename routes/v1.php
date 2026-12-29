@@ -33,18 +33,24 @@ use Illuminate\Support\Facades\Route;
 Route::post('/auth/login', [AuthController::class, 'login']);
 
 // Authenticated + active users only
-Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
+Route::middleware(['auth:sanctum', 'active.user', 'must.change.password'])->group(function () {
     Route::get('/auth/me', [AuthController::class, 'me']);
     Route::post('/auth/logout', [AuthController::class, 'logout']);
+    Route::post('/auth/change-password', [AuthController::class, 'changePassword']);
 
     Route::get('/users', [UserController::class, 'index']);
     Route::post('/users', [UserController::class, 'store']);
+    Route::put('/users/{id}', [UserController::class, 'update'])->whereNumber('id');
+    Route::patch('/users/{id}/status', [UserController::class, 'updateStatus'])->whereNumber('id');
+    Route::post('/users/{id}/password/reset', [UserController::class, 'resetPassword'])->whereNumber('id');
+    Route::put('/users/{id}/roles', [UserController::class, 'updateRoles'])->whereNumber('id');
 
     Route::get('/users/{id}/branches', [UserBranchController::class, 'index'])->whereNumber('id');
     Route::post('/users/{id}/branches', [UserBranchController::class, 'store'])->whereNumber('id');
 
     Route::get('/roles', [RoleController::class, 'index']);
     Route::post('/roles', [RoleController::class, 'store']);
+    Route::put('/roles/{id}', [RoleController::class, 'update'])->whereNumber('id');
 
     Route::get('/permissions', [PermissionController::class, 'index']);
 

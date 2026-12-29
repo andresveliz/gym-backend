@@ -2,7 +2,9 @@
 
 namespace App\Domains\AccessControl\Controllers;
 
+use App\Domains\AccessControl\Exceptions\AccessControlException;
 use App\Domains\AccessControl\Requests\StoreRoleRequest;
+use App\Domains\AccessControl\Requests\UpdateRoleRequest;
 use App\Domains\AccessControl\Resources\RoleResource;
 use App\Domains\AccessControl\Services\RoleService;
 use Illuminate\Http\JsonResponse;
@@ -64,6 +66,50 @@ class RoleController
                 'res' => false,
                 'message' => $e->getMessage(),
             ], 400);
+        }
+    }
+
+    public function update(UpdateRoleRequest $request, RoleService $roleService): JsonResponse
+    {
+        $role = Role::find($request->route('id'));
+
+        Log::info('API: Actualizar rol', [
+            'usuario' => Auth::user()?->email,
+            'role_id' => $request->route('id'),
+            'params' => $request->all(),
+        ]);
+
+        if (! $role) {
+            return response()->json([
+                'res' => false,
+                'message' => 'Rol no encontrado.',
+            ], 404);
+        }
+
+        Gate::authorize('update', $role);
+
+        try {
+            $role = $roleService->update($role, $request->validated(), Auth::user());
+
+            return response()->json([
+                'res' => true,
+                'message' => 'Rol actualizado.',
+                'data' => new RoleResource($role),
+            ], 200);
+        } catch (\Exception $e) {
+            Log::error('API: Error en Actualizar rol', [
+                'mensaje' => $e->getMessage(),
+                'usuario' => Auth::user()?->email,
+            ]);
+
+            $status = $e instanceof AccessControlException
+                ? $e->status()
+                : 400;
+
+            return response()->json([
+                'res' => false,
+                'message' => $e->getMessage(),
+            ], $status);
         }
     }
 }

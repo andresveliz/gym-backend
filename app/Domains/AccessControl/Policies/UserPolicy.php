@@ -25,4 +25,24 @@ class UserPolicy
     {
         return $user->can('users.assign-branches');
     }
+
+    public function updateRoles(User $user, User $model): bool
+    {
+        return $user->can('users.create');
+    }
+
+    public function update(User $user, User $model): bool
+    {
+        return $user->can('users.create');
+    }
+
+    public function changeStatus(User $user, User $model): bool
+    {
+        return $user->can('users.create');
+    }
+
+    public function resetPassword(User $user, User $model): bool
+    {
+        return $user->can('users.create');
+    }
 }

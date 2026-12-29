@@ -5,6 +5,7 @@ namespace App\Domains\AccessControl\Services;
 use App\Domains\AccessControl\Exceptions\AccessControlException;
 use App\Domains\Branches\Models\Branch;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
@@ -105,6 +106,35 @@ class AuthService
         }
 
         Log::info('API: Logout sin token persistido', ['usuario' => $user->email]);
+    }
+
+    /**
+     * Changes the authenticated user's own password after verifying the
+     * current one; clears the forced-change flag.
+     *
+     * @param  array{current_password: string, new_password: string}  $data
+     *
+     * @throws AccessControlException
+     */
+    public function changePassword(User $user, array $data): User
+    {
+        if (! Hash::check($data['current_password'], $user->password)) {
+            Log::warning('API: Cambio de password con contraseña actual incorrecta', [
+                'usuario' => $user->email,
+            ]);
+
+            throw new AccessControlException('La contraseña actual es incorrecta.', 422);
+        }
+
+        Log::info('API: Cambio de password propio', ['usuario' => $user->email]);
+
+        return DB::transaction(function () use ($user, $data) {
+            $user->password = $data['new_password'];
+            $user->must_change_password = false;
+            $user->save();
+
+            return $user->fresh();
+        });
     }
 
     private function rateLimitKey(string $email, string $ip): string

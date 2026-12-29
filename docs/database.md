@@ -297,7 +297,7 @@ Catálogo por sucursal y ventas de productos (ej. proteínas, camisetas, toallas
 | id | bigint PK | |
 | branch_id | FK → branches, restrict delete, índice `(branch_id, fecha_venta)` | Sucursal donde se vendió |
 | fecha_venta | datetime, índice | `America/La_Paz` al registrar |
-| vendido_por | FK → users, restrict delete, índice | **Usuario logueado** que registró la venta |
+| vendido_por | FK → users, restrict delete, índice | **Usuario que hizo la venta** (select del frontend vía `user_id`; default: usuario logueado) |
 | total | decimal(10,2) | Suma de `subtotal` de los items; calculado **exclusivamente** por backend |
 | estado | string(20), default `activa`, índice | `activa` \| `anulada` |
 | motivo_anulacion | text nullable | Obligatorio al anular (min 3 caracteres) |

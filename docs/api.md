@@ -61,15 +61,21 @@ Excepciones esperadas del framework (sin envoltorio):
 
 | Método | Ruta | Permiso requerido | Descripción |
 |---|---|---|---|
-| POST | `/auth/login` | público | Emite token; 401 credenciales, 403 inactivo, 429 rate limit (`Retry-After`) |
-| GET | `/auth/me` | autenticado | Usuario actual: `roles`, `permissions` (efectivos: directos + de rol), `is_super_admin` y `branches` (todas si acceso global, solo asignadas si no) |
+| POST | `/auth/login` | público | Emite token; 401 credenciales, 403 inactivo, 429 rate limit (`Retry-After`). `data.user.must_change_password` indica si debe cambiar su contraseña antes de usar la app |
+| GET | `/auth/me` | autenticado | Usuario actual: `roles`, `permissions` (efectivos: directos + de rol), `is_super_admin`, `must_change_password` y `branches` (todas si acceso global, solo asignadas si no) |
 | POST | `/auth/logout` | autenticado | Revoca el token actual; 401 sin token; 403 si el usuario está inactivo |
+| POST | `/auth/change-password` | autenticado | `{current_password, new_password}` (min 8, distinta de la actual). Verifica la contraseña actual (422 si no coincide), limpia `must_change_password`. Ruta exenta del bloqueo de cambio forzado |
 | GET | `/users` | `users.view` | Lista usuarios (con roles y branches). **Scope**: global → todos; resto → usuarios que comparten sucursal con el actor + usuarios sin sucursales asignadas |
 | POST | `/users` | `users.create` | Crea usuario; `roles[]` opcional. **Solo super-admin asigna `super-admin`** (403 si no) |
+| PUT | `/users/{id}` | `users.create` | Edita `name` y/o `email` (422 si el email ya existe en otro usuario); 404 si no existe; **solo super-admin edita a un super-admin** (403) |
+| PATCH | `/users/{id}/status` | `users.create` | `{status: active\|inactive}`; mismas reglas 404/403 que PUT |
+| POST | `/users/{id}/password/reset` | `users.create` | Password → `12345678`, marca `must_change_password=true` y **revoca todos los tokens** del usuario; 404 si no existe; solo super-admin puede resetear a un super-admin |
+| PUT | `/users/{id}/roles` | `users.create` | Reemplaza los roles del usuario (sync completo; `roles: []` los quita todos). **Solo super-admin asigna o quita `super-admin`** y solo super-admin modifica roles de un super-admin (403); 404 si el usuario no existe; 422 si `roles` falta o un rol no existe |
 | GET | `/users/{id}/branches` | `users.view` | Sucursales del usuario; 404 si no existe |
 | POST | `/users/{id}/branches` | `users.assign-branches` + acceso a la sucursal | Cuerpo: `{branch_id, is_default?}`; 403 si la sucursal no está autorizada para el actor; 422 si `branch_id` no existe; 404 si el usuario no existe |
 | GET | `/roles` | `roles.view` | Roles con permisos |
 | POST | `/roles` | `roles.create` | Crea rol; `permissions[]` opcional; 422 si el nombre existe |
+| PUT | `/roles/{id}` | `roles.create` | Edita rol: `name?` opcional (422 si el nombre ya existe en otro rol) y/o `permissions[]` en sync completo (`[]` deja el rol sin permisos; si no se envía la clave, los permisos no cambian). **Solo super-admin modifica el rol `super-admin`** (403); 404 si el rol no existe |
 | GET | `/permissions` | `permissions.view` | Catálogo de permisos |
 
 ## Endpoints v1 — Branches
@@ -217,7 +223,7 @@ Catálogo de productos **por sucursal** (cada sede define sus propios productos,
 
 | Método | Ruta | Permiso requerido | Descripción |
 |---|---|---|---|
-| POST | `/sales` | `sales.create` + `payments.create` + acceso a `branch_id` | Cuerpo `{branch_id, idempotency_key (obligatoria, 8–100), metodo (efectivo\|transferencia), referencia?, items: [{product_id, cantidad}]}` — **nunca acepta precios ni totales**. En **una sola transacción**: valida sucursal (403 sin acceso, 409 inactiva), bloquea los productos (`FOR UPDATE` en orden de `id`), valida pertenencia a la sucursal (409), estado `activo` (409) y stock (409 si `stock < cantidad`), crea la venta con snapshots de nombre/precio, descuenta stock y cobra el total vía `PaymentService::registerForSale`. **201** con `SaleResource` o **200** si la `idempotency_key` repite la misma operación (replay sin doble cobro ni doble descuento; clave reutilizada para otra operación → 409). Items vacíos, duplicados o `cantidad < 1` → 422 |
+| POST | `/sales` | `sales.create` + `payments.create` + acceso a `branch_id` | Cuerpo `{branch_id, idempotency_key (obligatoria, 8–100), metodo (efectivo\|transferencia), referencia?, user_id?, items: [{product_id, cantidad}]}` — **nunca acepta precios ni totales**. `user_id` opcional: usuario que hizo la venta (select del frontend; default: usuario logueado; debe existir —422— y tener acceso a la sucursal —403—; se registra en `vendido_por`; el cobro sigue registrando al usuario logueado en `recibido_por`). En **una sola transacción**: valida sucursal (403 sin acceso, 409 inactiva), bloquea los productos (`FOR UPDATE` en orden de `id`), valida pertenencia a la sucursal (409), estado `activo` (409) y stock (409 si `stock < cantidad`), crea la venta con snapshots de nombre/precio, descuenta stock y cobra el total vía `PaymentService::registerForSale`. **201** con `SaleResource` o **200** si la `idempotency_key` repite la misma operación (replay sin doble cobro ni doble descuento; clave reutilizada para otra operación —otro carrito, otra sucursal u otro `user_id`— → 409). Items vacíos, duplicados o `cantidad < 1` → 422 |
 | GET | `/sales` | `sales.view` | Lista paginada scopeada por sucursales accesibles. Query: `fecha_inicio`, `fecha_fin`, `branch_id`, `vendido_por`, `estado` (`activa`\|`anulada`), `per_page` (1–100) |
 | GET | `/sales/{id}` | `sales.view` + acceso a la sucursal | Detalle con `items` (snapshots), `payment`, `vendidoPor`, `branch`; 404 si no existe |
 | POST | `/sales/{id}/void` | `sales.void` + acceso a la sucursal | Cuerpo `{motivo (obligatorio, 3–500)}`. Marca la venta `anulada` (`motivo_anulacion`, `anulada_por`, `fecha_anulacion`), **devuelve el stock** y no borra nada: venta, items y pago permanecen como histórico. **200** con `SaleResource`; venta ya anulada → 409; 422 sin `motivo`; 404 si no existe |

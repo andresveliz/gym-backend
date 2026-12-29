@@ -172,4 +172,121 @@ class RolePermissionTest extends TestCase
 
         $this->getJson('/api/v1/permissions')->assertForbidden();
     }
+
+    public function test_admin_can_update_role_permissions(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('recepcionista', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'permissions' => ['users.view', 'branches.view'],
+        ])->assertOk()->assertJsonPath('res', true);
+
+        $role->refresh();
+        $this->assertTrue($role->hasPermissionTo('users.view'));
+        $this->assertTrue($role->hasPermissionTo('branches.view'));
+        $this->assertFalse($role->hasPermissionTo('customers.create'));
+    }
+
+    public function test_admin_can_rename_role(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('entrenador', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'name' => 'coach',
+        ])->assertOk()->assertJsonPath('data.name', 'coach');
+
+        $this->assertDatabaseHas('roles', ['id' => $role->id, 'name' => 'coach']);
+    }
+
+    public function test_update_role_without_permissions_key_keeps_permissions(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('recepcionista', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'name' => 'recepcion2',
+        ])->assertOk();
+
+        $this->assertTrue($role->fresh()->hasPermissionTo('customers.create'));
+    }
+
+    public function test_empty_permissions_array_strips_all_permissions(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('recepcionista', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'permissions' => [],
+        ])->assertOk();
+
+        $this->assertSame(0, $role->fresh()->permissions->count());
+    }
+
+    public function test_user_without_permission_cannot_update_roles(): void
+    {
+        $this->actingAsRole('auditor');
+        $role = Role::findByName('recepcionista', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'permissions' => ['sales.void'],
+        ])->assertForbidden();
+
+        $this->assertTrue($role->fresh()->hasPermissionTo('customers.create'));
+    }
+
+    public function test_non_super_admin_cannot_modify_super_admin_role(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('super-admin', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'permissions' => [],
+        ])->assertForbidden()->assertJsonPath('res', false);
+
+        $this->assertTrue($role->fresh()->hasPermissionTo('users.create'));
+    }
+
+    public function test_super_admin_can_modify_super_admin_role(): void
+    {
+        $this->actingAsRole('super-admin');
+        $role = Role::findByName('super-admin', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'name' => 'super-admin',
+            'permissions' => ['users.view'],
+        ])->assertOk()->assertJsonPath('res', true);
+
+        $this->assertTrue($role->fresh()->hasPermissionTo('users.view'));
+    }
+
+    public function test_duplicate_role_name_is_rejected_on_update(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('entrenador', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'name' => 'auditor',
+        ])->assertStatus(422)->assertJsonValidationErrors(['name']);
+    }
+
+    public function test_updating_missing_role_returns_404(): void
+    {
+        $this->actingAsRole('admin-general');
+
+        $this->putJson('/api/v1/roles/999999', [
+            'permissions' => [],
+        ])->assertStatus(404)->assertJsonPath('res', false);
+    }
+
+    public function test_invalid_permission_name_is_rejected_on_update(): void
+    {
+        $this->actingAsRole('admin-general');
+        $role = Role::findByName('entrenador', 'web');
+
+        $this->putJson("/api/v1/roles/{$role->id}", [
+            'permissions' => ['no.existe'],
+        ])->assertStatus(422)->assertJsonValidationErrors(['permissions.0']);
+    }
 }

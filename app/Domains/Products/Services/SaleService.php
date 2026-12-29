@@ -69,9 +69,11 @@ class SaleService
      * stock under row locks, creates the sale with price snapshots,
      * decrements stock and records the charge — all atomically. The
      * total is computed exclusively from product prices; clients
-     * never send amounts.
+     * never send amounts. `user_id` selects who made the sale
+     * (defaults to the authenticated user) and must have access to
+     * the branch.
      *
-     * @param  array{branch_id: int|string, idempotency_key: string, metodo: string, referencia?: ?string, items: list<array{product_id: int|string, cantidad: int|string}>}  $data
+     * @param  array{branch_id: int|string, idempotency_key: string, metodo: string, referencia?: ?string, user_id?: int|string, items: list<array{product_id: int|string, cantidad: int|string}>}  $data
      * @return array{sale: Sale, replay: bool}
      *
      * @throws ProductsException
@@ -100,17 +102,34 @@ class SaleService
             throw new ProductsException('La sucursal no está activa para registrar ventas.', 409);
         }
 
+        // Optional seller selected in the frontend: defaults to the
+        // authenticated user and must share access to the branch.
+        $sellerId = $user->id;
+
+        if (! empty($data['user_id'])) {
+            $seller = User::find((int) $data['user_id']);
+
+            if (! $seller) {
+                throw new AccessControlException('El usuario vendedor no existe.', 404);
+            }
+
+            app(BranchAccessService::class)
+                ->assertCanAccessBranch($seller, $branchId);
+
+            $sellerId = $seller->id;
+        }
+
         // Idempotency fast path: same key → replay the original result.
         $existing = Sale::query()
             ->where('idempotency_key', $idempotencyKey)
             ->first();
 
         if ($existing) {
-            return $this->replay($existing, $items, $branchId, $user);
+            return $this->replay($existing, $items, $branchId, $sellerId);
         }
 
         try {
-            return DB::transaction(function () use ($items, $branchId, $idempotencyKey, $data, $user): array {
+            return DB::transaction(function () use ($items, $branchId, $idempotencyKey, $data, $user, $sellerId): array {
                 $rows = $this->lockAndValidate($items, $branchId);
 
                 $total = 0.0;
@@ -121,7 +140,7 @@ class SaleService
                 $sale = Sale::create([
                     'branch_id' => $branchId,
                     'fecha_venta' => now(self::TIMEZONE),
-                    'vendido_por' => $user->id,
+                    'vendido_por' => $sellerId,
                     'total' => round($total, 2),
                     'estado' => Sale::ESTADO_ACTIVA,
                     'idempotency_key' => $idempotencyKey,
@@ -161,7 +180,7 @@ class SaleService
                     ->first();
 
                 if ($existing) {
-                    return $this->replay($existing, $items, $branchId, $user);
+                    return $this->replay($existing, $items, $branchId, $sellerId);
                 }
             }
 
@@ -281,9 +300,9 @@ class SaleService
      *
      * @throws ProductsException
      */
-    private function replay(Sale $existing, array $items, int $branchId, User $user): array
+    private function replay(Sale $existing, array $items, int $branchId, int $sellerId): array
     {
-        if (! $this->matchesIdempotency($existing, $items, $branchId, $user)) {
+        if (! $this->matchesIdempotency($existing, $items, $branchId, $sellerId)) {
             throw new ProductsException('La clave idempotente ya fue utilizada para otra operación.', 409);
         }
 
@@ -301,9 +320,9 @@ class SaleService
     /**
      * @param  list<array{product_id: int|string, cantidad: int|string}>  $items
      */
-    private function matchesIdempotency(Sale $existing, array $items, int $branchId, User $user): bool
+    private function matchesIdempotency(Sale $existing, array $items, int $branchId, int $sellerId): bool
     {
-        if ($existing->branch_id !== $branchId || $existing->vendido_por !== $user->id) {
+        if ((int) $existing->branch_id !== $branchId || (int) $existing->vendido_por !== $sellerId) {
             return false;
         }
 
